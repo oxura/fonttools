@@ -795,6 +795,77 @@ def test_axisMappingsRoundtrip(tmpdir):
     ]
 
 
+def test_axis_mapping_epsilon_roundtrip():
+    doc = DesignSpaceDocument()
+    doc.addAxisDescriptor(
+        name="Weight", tag="wght", minimum=100, default=400, maximum=900
+    )
+    doc.addAxisDescriptor(
+        name="Width", tag="wdth", minimum=50, default=100, maximum=200
+    )
+    doc.addAxisMappingDescriptor(
+        inputLocation={"Weight": 900, "Width": 70},
+        inputEpsilon={"Width": 1},
+        outputLocation={"Width": 70},
+        outputEpsilon={"Width": -1},
+    )
+
+    xml = doc.tostring()
+    dimensions = ET.fromstring(xml).findall(".//dimension")
+    assert [d.get("epsilon") for d in dimensions] == [None, "1", "-1"]
+    mapping = DesignSpaceDocument.fromstring(xml).axisMappings[0]
+    assert mapping.inputLocation == {"Weight": 900, "Width": 70}
+    assert mapping.outputLocation == {"Width": 70}
+    assert mapping.inputEpsilon == {"Width": 1}
+    assert mapping.outputEpsilon == {"Width": -1}
+
+
+@pytest.mark.parametrize("step", ["0", "2", "-2", "0.5", ""])
+def test_axis_mapping_invalid_epsilon(step):
+    with pytest.raises(DesignSpaceDocumentError, match="epsilon"):
+        DesignSpaceDocument.fromstring(f"""\
+        <designspace format="5.1">
+          <axes>
+            <axis name="Width" tag="wdth" minimum="50" default="100" maximum="200"/>
+            <mappings>
+              <mapping>
+                <input><dimension name="Width" xvalue="70"/></input>
+                <output><dimension name="Width" xvalue="70" epsilon="{step}"/></output>
+              </mapping>
+            </mappings>
+          </axes>
+        </designspace>""")
+
+
+def test_axis_mapping_epsilon_requires_coordinate():
+    doc = DesignSpaceDocument()
+    doc.addAxisDescriptor(
+        name="Width", tag="wdth", minimum=50, default=100, maximum=200
+    )
+    doc.addAxisMappingDescriptor(
+        inputLocation={"Width": 70}, outputEpsilon={"Width": 1}
+    )
+    with pytest.raises(DesignSpaceDocumentError, match="epsilon requires an xvalue"):
+        doc.tostring()
+
+
+@pytest.mark.parametrize("name", ["Unknown", "Italic"])
+def test_axis_mapping_epsilon_requires_continuous_axis(name):
+    with pytest.raises(DesignSpaceDocumentError, match="continuous axis"):
+        DesignSpaceDocument.fromstring(f"""\
+        <designspace format="5.1">
+          <axes>
+            <axis name="Italic" tag="ital" values="0 1" default="0"/>
+            <mappings>
+              <mapping>
+                <input><dimension name="{name}" xvalue="0" epsilon="1"/></input>
+                <output><dimension name="Italic" xvalue="1"/></output>
+              </mapping>
+            </mappings>
+          </axes>
+        </designspace>""")
+
+
 def test_rulesConditions(tmpdir):
     # tests of rules, conditionsets and conditions
     r1 = RuleDescriptor()

@@ -306,6 +306,24 @@ Example of all axis elements together
  .. versionadded:: 5.1
 
 
+To stop a mapping from affecting neighboring coordinates, map the adjacent
+coordinate to itself. For example, this pins the next normalized width above
+the design coordinate 70 at weight 900:
+
+.. code:: xml
+
+    <mapping>
+        <input>
+            <dimension name="Weight" xvalue="900"/>
+            <dimension name="Width" xvalue="70" epsilon="1"/>
+        </input>
+        <output>
+            <dimension name="Weight" xvalue="900"/>
+            <dimension name="Width" xvalue="70" epsilon="1"/>
+        </output>
+    </mapping>
+
+
 Example of all mappings elements together
 =========================================
 
@@ -392,6 +410,12 @@ For design-space coordinates:
 
 -  ``xvalue``: required, number. The value on this axis in design coordinates.
 -  ``yvalue``: optional, number. Separate value for anisotropic interpolations.
+-  ``epsilon``: optional, only in a mapping's ``<input>`` or ``<output>``.
+   Use ``1`` or ``-1`` to move one F2Dot14 step (1/16384) up or down from
+   the normalized ``xvalue``. Omit it for no offset. The coordinate is
+   normalized using the axis's mapped minimum, default and maximum, so on
+   a decreasing axis map a positive step decreases the design coordinate.
+   The result must stay within the axis range.
 
 
 .. rubric:: Example

@@ -249,25 +249,38 @@ def _add_avar(font, axes, mappings, axisTags):
     if mappings:
         interesting = True
 
-        inputLocations = [
-            {
-                axes[name].tag: models.normalizeValue(
-                    v, vals_triples[axes[name].tag], allow_decreasing=True
-                )
-                for name, v in mapping.inputLocation.items()
-            }
-            for mapping in mappings
-        ]
-        outputLocations = [
-            {
-                axes[name].tag: models.normalizeValue(
-                    v, vals_triples[axes[name].tag], allow_decreasing=True
-                )
-                for name, v in mapping.outputLocation.items()
-            }
-            for mapping in mappings
-        ]
-        assert len(inputLocations) == len(outputLocations)
+        def normalizeMappingLocation(location, offsets):
+            normalized = {}
+            for name, value in location.items():
+                tag = axes[name].tag
+                triple = vals_triples[tag]
+                v = models.normalizeValue(value, triple, allow_decreasing=True)
+                if name in offsets:
+                    # Move to the adjacent F2Dot14 coordinate, not a fixed
+                    # distance in design space. The axis map may even decrease.
+                    v = (fl2fi(v, 14) + offsets[name]) / (1 << 14)
+                    minimum, default, maximum = triple
+                    if (
+                        not -1 <= v <= 1
+                        or (v < 0 and minimum == default)
+                        or (v > 0 and maximum == default)
+                    ):
+                        raise VarLibValidationError(
+                            f"Axis '{name}': epsilon moves {value} outside the axis range"
+                        )
+                normalized[tag] = v
+            return normalized
+
+        inputLocations = []
+        outputLocations = []
+        for mapping in mappings:
+            mapping._validateEpsilon(axes.get)
+            inputLocations.append(
+                normalizeMappingLocation(mapping.inputLocation, mapping.inputEpsilon)
+            )
+            outputLocations.append(
+                normalizeMappingLocation(mapping.outputLocation, mapping.outputEpsilon)
+            )
 
         # If base-master is missing, insert it at zero location.
         if not any(all(v == 0 for k, v in loc.items()) for loc in inputLocations):

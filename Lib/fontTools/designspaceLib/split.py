@@ -4,6 +4,7 @@ splitting the document into interpolable sub-space, then into each VF.
 
 from __future__ import annotations
 
+import copy
 import itertools
 import logging
 import math
@@ -11,7 +12,6 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, cast
 
 from fontTools.designspaceLib import (
     AxisDescriptor,
-    AxisMappingDescriptor,
     DesignSpaceDocument,
     DiscreteAxisDescriptor,
     InstanceDescriptor,
@@ -299,12 +299,7 @@ def _extractSubSpace(
                 )
                 continue
 
-        mappings.append(
-            AxisMappingDescriptor(
-                inputLocation=mapping.inputLocation,
-                outputLocation=mapping.outputLocation,
-            )
-        )
+        mappings.append(copy.copy(mapping))
 
     # Don't include STAT info
     # subDoc.locationLabels = doc.locationLabels

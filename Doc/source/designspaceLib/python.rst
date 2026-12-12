@@ -59,6 +59,15 @@ AxisLabelDescriptor
    :member-order: bysource
 
 
+AxisMappingDescriptor
+=====================
+
+.. autoclass:: fontTools.designspaceLib::AxisMappingDescriptor
+   :members:
+   :undoc-members:
+   :member-order: bysource
+
+
 LocationLabelDescriptor
 =======================
 

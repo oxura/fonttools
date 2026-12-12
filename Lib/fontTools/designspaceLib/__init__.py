@@ -477,13 +477,15 @@ class AxisMappingDescriptor(SimpleDescriptor):
         </mappings>
     """
 
-    _attrs = ["inputLocation", "outputLocation"]
+    _attrs = ["inputLocation", "outputLocation", "inputEpsilon", "outputEpsilon"]
 
     def __init__(
         self,
         *,
         inputLocation=None,
         outputLocation=None,
+        inputEpsilon=None,
+        outputEpsilon=None,
         description=None,
         groupDescription=None,
     ):
@@ -501,6 +503,13 @@ class AxisMappingDescriptor(SimpleDescriptor):
 
         .. versionadded:: 5.1
         """
+        self.inputEpsilon: Dict[str, int] = inputEpsilon or {}
+        """dict. Optional offsets by axis name for :attr:`inputLocation`.
+        Each offset is 1 or -1 in units of 1/16384, applied after normalization.
+        The design coordinates in :attr:`inputLocation` remain unchanged.
+        """
+        self.outputEpsilon: Dict[str, int] = outputEpsilon or {}
+        """dict. Like :attr:`inputEpsilon`, for :attr:`outputLocation`."""
         self.description = description
         """string. A description of the mapping.
 
@@ -515,6 +524,25 @@ class AxisMappingDescriptor(SimpleDescriptor):
 
         .. versionadded:: 5.2
         """
+
+    def _validateEpsilon(self, getAxis):
+        for location, offsets in (
+            (self.inputLocation, self.inputEpsilon),
+            (self.outputLocation, self.outputEpsilon),
+        ):
+            for name, step in offsets.items():
+                if type(step) is not int or step not in (-1, 1):
+                    raise DesignSpaceDocumentError(
+                        f"Axis '{name}': epsilon must be 1 or -1, got {step!r}"
+                    )
+                if name not in location:
+                    raise DesignSpaceDocumentError(
+                        f"Axis '{name}': epsilon requires an xvalue"
+                    )
+                if not isinstance(getAxis(name), AxisDescriptor):
+                    raise DesignSpaceDocumentError(
+                        f"Axis '{name}': epsilon requires a defined continuous axis"
+                    )
 
 
 class InstanceDescriptor(SimpleDescriptor):
@@ -1668,17 +1696,19 @@ class BaseDocWriter(object):
         mappingElement = ET.Element("mapping")
         if getattr(mappingObject, "description", None) is not None:
             mappingElement.attrib["description"] = mappingObject.description
-        for what in ("inputLocation", "outputLocation"):
-            whatObject = getattr(mappingObject, what, None)
-            if whatObject is None:
-                continue
-            whatElement = ET.Element(what[:-8])
+        mappingObject._validateEpsilon(self.documentObject.getAxis)
+        for what in ("input", "output"):
+            location = getattr(mappingObject, what + "Location")
+            offsets = getattr(mappingObject, what + "Epsilon")
+            whatElement = ET.Element(what)
             mappingElement.append(whatElement)
 
-            for name, value in whatObject.items():
+            for name, value in location.items():
                 dimensionElement = ET.Element("dimension")
                 dimensionElement.attrib["name"] = name
                 dimensionElement.attrib["xvalue"] = self.intOrFloat(value)
+                if name in offsets:
+                    dimensionElement.attrib["epsilon"] = str(offsets[name])
                 whatElement.append(dimensionElement)
 
         mappingsElement.append(mappingElement)
@@ -2174,25 +2204,42 @@ class BaseDocReader(LogMixin):
             groupDescription = mappingsElement.attrib.get("description")
             for mappingElement in mappingsElement.findall("mapping"):
                 description = mappingElement.attrib.get("description")
-                inputElement = mappingElement.find("input")
-                outputElement = mappingElement.find("output")
-                inputLoc = {}
-                outputLoc = {}
-                for dimElement in inputElement.findall(".dimension"):
-                    name = dimElement.attrib["name"]
-                    value = float(dimElement.attrib["xvalue"])
-                    inputLoc[name] = value
-                for dimElement in outputElement.findall(".dimension"):
-                    name = dimElement.attrib["name"]
-                    value = float(dimElement.attrib["xvalue"])
-                    outputLoc[name] = value
+                inputLoc, inputEpsilon = self._readMappingLocation(
+                    mappingElement.find("input")
+                )
+                outputLoc, outputEpsilon = self._readMappingLocation(
+                    mappingElement.find("output")
+                )
                 axisMappingObject = self.axisMappingDescriptorClass(
                     inputLocation=inputLoc,
                     outputLocation=outputLoc,
+                    inputEpsilon=inputEpsilon,
+                    outputEpsilon=outputEpsilon,
                     description=description,
                     groupDescription=groupDescription,
                 )
+                axisMappingObject._validateEpsilon(self.documentObject.getAxis)
                 self.documentObject.axisMappings.append(axisMappingObject)
+
+    def _readMappingLocation(self, element):
+        location = {}
+        offsets = {}
+        for dimension in element.findall("dimension"):
+            name = dimension.attrib["name"]
+            try:
+                location[name] = float(dimension.attrib["xvalue"])
+            except (KeyError, ValueError) as e:
+                raise DesignSpaceDocumentError(
+                    f"Axis '{name}': mapping dimension requires a numeric xvalue"
+                ) from e
+            step = dimension.get("epsilon")
+            if step is not None:
+                if step not in ("1", "-1"):
+                    raise DesignSpaceDocumentError(
+                        f"Axis '{name}': epsilon must be 1 or -1, got {step!r}"
+                    )
+                offsets[name] = int(step)
+        return location, offsets
 
     def readAxisLabel(self, element: ET.Element):
         xml_attrs = {

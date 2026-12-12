@@ -1,10 +1,13 @@
+from fontTools.designspaceLib import DesignSpaceDocument
+from fontTools.designspaceLib.split import splitVariableFonts
 from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables._f_v_a_r import Axis
 from fontTools.varLib.avar.build import build
 from fontTools.varLib.avar.map import map as map_avar, main as map_main
+from fontTools.varLib.errors import VarLibValidationError
 from fontTools.varLib.models import VariationModel
 from fontTools.varLib.avar.unbuild import _pruneLocations, mappings_from_avar, unbuild
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 import os
 import unittest
@@ -182,6 +185,71 @@ def test_build_preserves_existing_name_table(tmp_path):
     build(font, designspace)
 
     assert font["name"].getDebugName(320) == "Existing Name"
+
+
+@pytest.mark.parametrize("low, high, step", [(10, 370, 1), (370, 10, -1)])
+def test_build_adjacent_mapping_pin(low, high, step):
+    # The width 70 is halfway between the mapped default and one endpoint.
+    # Pin the next coordinate toward the default, even on a decreasing map.
+    doc = DesignSpaceDocument.fromstring(f"""\
+    <designspace format="5.1">
+      <axes>
+        <axis name="Weight" tag="wght" minimum="100" default="400" maximum="900"/>
+        <axis name="Width" tag="wdth" minimum="50" default="100" maximum="200">
+          <map input="50" output="{low}"/>
+          <map input="100" output="130"/>
+          <map input="200" output="{high}"/>
+        </axis>
+        <mappings>
+          <mapping>
+            <input>
+              <dimension name="Weight" xvalue="900"/>
+              <dimension name="Width" xvalue="70"/>
+            </input>
+            <output><dimension name="Width" xvalue="40"/></output>
+          </mapping>
+          <mapping>
+            <input>
+              <dimension name="Weight" xvalue="900"/>
+              <dimension name="Width" xvalue="70" epsilon="{step}"/>
+            </input>
+            <output>
+              <dimension name="Weight" xvalue="900"/>
+              <dimension name="Width" xvalue="70" epsilon="{step}"/>
+            </output>
+          </mapping>
+        </mappings>
+      </axes>
+    </designspace>""")
+    _, subdoc = next(splitVariableFonts(doc))
+    font = TTFont()
+    build(font, subdoc)
+    buf = BytesIO()
+    font.save(buf)
+    buf.seek(0)
+    font = TTFont(buf)
+
+    base = {"wght": 1, "wdth": -step * 0.5}
+    pin = {"wght": 1, "wdth": base["wdth"] + step / 16384}
+    assert font["avar"].renormalizeLocation(base, font) == {
+        "wght": 1,
+        "wdth": -step * 0.75,
+    }
+    assert font["avar"].renormalizeLocation(pin, font) == pin
+
+
+def test_build_mapping_epsilon_outside_axis():
+    doc = DesignSpaceDocument()
+    doc.addAxisDescriptor(
+        name="Width", tag="wdth", minimum=50, default=100, maximum=200
+    )
+    doc.addAxisMappingDescriptor(
+        inputLocation={"Width": 200},
+        outputLocation={"Width": 200},
+        outputEpsilon={"Width": 1},
+    )
+    with pytest.raises(VarLibValidationError, match="epsilon"):
+        build(TTFont(), doc)
 
 
 def test_unbuild_escapes_axis_name_in_designspace():
