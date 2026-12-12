@@ -669,7 +669,10 @@ def _add_VHVAR(font, axisTags, tableFields, getAdvanceMetrics):
     # past the boundary and rely on the indirect (mapped) store.
     if singleModel and len(glyphOrder) <= 0xFFFF:
         # Build direct mapping
-        supports = next(iter(vhAdvanceDeltasAndSupports.values()))[1][1:]
+        supports = next(iter(vhAdvanceDeltasAndSupports.values()))[1]
+        # VariationModel includes a base support; gvar supplies only deltas.
+        if supports and not supports[0]:
+            supports = supports[1:]
         varTupleList = builder.buildVarRegionList(supports, axisTags)
         varTupleIndexes = list(range(len(supports)))
         varData = builder.buildVarData(varTupleIndexes, [], optimize=False)
@@ -729,7 +732,7 @@ def _add_VHVAR(font, axisTags, tableFields, getAdvanceMetrics):
 
     vhvar.VarStore = metricsStore
     setattr(vhvar, tableFields.advMapping, advanceMapping)
-    if vOrigMapping is not None:
+    if tableFields.vOrigMapping is not None:
         setattr(vhvar, tableFields.vOrigMapping, vOrigMapping)
     setattr(vhvar, tableFields.sb1, None)
     setattr(vhvar, tableFields.sb2, None)
