@@ -150,6 +150,32 @@ class InterpolatableTest(unittest.TestCase):
             ],
         )
 
+    def test_interpolatable_threshold(self):
+        ttx_path = self.get_test_input(
+            "variable_ttx_interpolatable_cff2", "interpolatable-test.ttx"
+        )
+        self.temp_dir()
+        _, otf_path = self.compile_font(ttx_path, ".otf", self.tempdir)
+
+        def report(*args):
+            return interpolatable_main(
+                ["--quiet", "--glyphs", "uni0408", *args, otf_path]
+            )
+
+        # The underweight contour has severity 1 - 0.9184... = 0.0816...
+        default = report()
+        self.assertEqual(default["uni0408"][0]["type"], "underweight")
+        self.assertEqual(report("--threshold", "0.08"), default)
+        self.assertIsNone(report("--threshold", "0.09"))
+        self.assertEqual(report("--tolerance", "0.92"), default)
+        self.assertIsNone(report("--tolerance", "91"))
+
+        strict = report("--threshold", "0")
+        self.assertIn(default["uni0408"][0], strict["uni0408"])
+        self.assertEqual(report("--tolerance", "1"), strict)
+        self.assertIsNone(report("--threshold", "1"))
+        self.assertIsNone(report("--tolerance", "0"))
+
     def test_interpolatable_ufo(self):
         ttx_dir = self.get_test_input("master_ufo")
         ufo_paths = self.get_file_list(ttx_dir, ".ufo", "TestFamily2-")
@@ -885,9 +911,9 @@ def test_parallel_worker_error(layered_designspace, monkeypatch, start_method):
 
     if start_method == "spawn":
         monkeypatch.setattr("threading.active_count", lambda: 2)
-    args = ["--tolerance", "-1", layered_designspace.path]
+    args = ["--kinkiness", "-1", layered_designspace.path]
     glyphsets, options = interpolatable_main(args, _prepare=True)
-    # Tolerance is validated by test_gen, after input preparation succeeds.
+    # Kinkiness is validated by test_gen, after input preparation succeeds.
     with pytest.raises(AssertionError):
         list(interpolatable._parallel_test_gen(glyphsets, options, 2, args))
 
@@ -897,6 +923,34 @@ def test_jobs_all_cpus(layered_designspace, monkeypatch):
     monkeypatch.setattr(os, cpu_count, lambda: 2)
     args = ["--quiet", "--show-all", layered_designspace.path]
     assert interpolatable_main(["--jobs", "0"] + args) == interpolatable_main(args)
+
+
+def test_threshold_keeps_structural_errors(layered_designspace):
+    problems = interpolatable_main(
+        ["--quiet", "--threshold", "1", layered_designspace.path]
+    )
+    assert problems["A"][0]["type"] == "path_count"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--threshold", "-0.1"],
+        ["--threshold", "1.1"],
+        ["--threshold", "nan"],
+        ["--threshold", "0", "--tolerance", "1"],
+        ["--tolerance", "-1"],
+        ["--tolerance", "5"],
+        ["--tolerance", "101"],
+    ],
+)
+def test_invalid_threshold_or_tolerance(args, capsys):
+    with pytest.raises(SystemExit) as error:
+        interpolatable_main([*args, "font.ttf"])
+    assert error.value.code == 2
+    message = capsys.readouterr().err.splitlines()[-1]
+    for option in args[::2]:
+        assert option in message
 
 
 def test_jobs_negative(capsys):

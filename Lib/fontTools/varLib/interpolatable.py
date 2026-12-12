@@ -258,6 +258,11 @@ class Glyph:
             self.recordings[contour_idx].draw(pen)
 
 
+def _normalize_tolerance(tolerance):
+    # Historically, values from 10 to 100 are percentages.
+    return tolerance * 0.01 if tolerance >= 10 else tolerance
+
+
 def test_gen(
     glyphsets,
     glyphs=None,
@@ -281,8 +286,7 @@ def test_gen(
     midpointFunc, when provided with locations, returns a glyphset at a
     normalized location to confirm candidate kink and underweight findings.
     """
-    if tolerance >= 10:
-        tolerance *= 0.01
+    tolerance = _normalize_tolerance(tolerance)
     assert 0 <= tolerance <= 1
     if kinkiness >= 10:
         kinkiness *= 0.01
@@ -896,11 +900,24 @@ def main(args=None, *, _prepare=False):
         default=1,
         help="Number of worker processes; 0 uses all available CPUs (default: 1)",
     )
-    parser.add_argument(
-        "--tolerance",
-        action="store",
+    sensitivity = parser.add_mutually_exclusive_group()
+    sensitivity.add_argument(
+        "--threshold",
         type=float,
-        help="Error tolerance. Between 0 and 1. Default %s" % DEFAULT_TOLERANCE,
+        help=(
+            "Report scored problems above this severity. 0 reports the most, "
+            "1 the fewest (default: %g)." % (1 - DEFAULT_TOLERANCE)
+        ),
+    )
+    sensitivity.add_argument(
+        "--tolerance",
+        type=float,
+        default=DEFAULT_TOLERANCE,
+        help=(
+            "Legacy option: 1 minus --threshold. Higher values report more "
+            "problems. Use 0 to 1 or a percentage from 10 to 100 "
+            "(default: %g)." % DEFAULT_TOLERANCE
+        ),
     )
     parser.add_argument(
         "--kinkiness",
@@ -961,6 +978,14 @@ def main(args=None, *, _prepare=False):
     parser.add_argument("--debug", action="store_true", help="Run with debug output.")
 
     args = parser.parse_args(argv)
+    if args.threshold is not None:
+        if not 0 <= args.threshold <= 1:
+            parser.error("--threshold must be between 0 and 1")
+        tolerance = 1 - args.threshold
+    else:
+        tolerance = _normalize_tolerance(args.tolerance)
+        if not 0 <= tolerance <= 1:
+            parser.error("--tolerance must be between 0 and 1 or between 10 and 100")
     if args.jobs < 0:
         parser.error("--jobs must be zero or greater")
     if not args.jobs:
@@ -1316,7 +1341,6 @@ def main(args=None, *, _prepare=False):
             },
             discrete_axes=discrete_axes,
         )
-    tolerance = args.tolerance or DEFAULT_TOLERANCE
     kinkiness = args.kinkiness if args.kinkiness is not None else DEFAULT_KINKINESS
     options = dict(
         glyphs=glyphs,

@@ -241,7 +241,7 @@ class InterpolatablePlot:
 
         if show_tolerance:
             self.draw_label(
-                "Tolerance: badness; closer to zero the worse", x=xxx, y=y, width=width
+                "Severity: higher values mean worse problems", x=xxx, y=y, width=width
             )
             y -= self.pad + self.font_size
 
@@ -355,7 +355,7 @@ class InterpolatablePlot:
 
         if tolerance is not None:
             self.draw_label(
-                "Error tolerance: %g" % tolerance,
+                "Reporting threshold: %g" % (1 - tolerance),
                 x=xxx,
                 y=y,
                 width=width,
@@ -519,7 +519,7 @@ class InterpolatablePlot:
         tolerance = min(p.get("tolerance", 1) for p in problems)
         if tolerance < 1 and show_tolerance:
             self.draw_label(
-                "tolerance: %.2f" % tolerance,
+                "severity: %.3g" % (1 - tolerance),
                 x=x,
                 y=y,
                 width=self.width - 2 * self.pad,

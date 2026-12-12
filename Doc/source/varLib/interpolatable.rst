@@ -32,6 +32,27 @@ Graphical reports require Pycairo and the Cairo library. See the
 to standard output by default. Use ``--output report.txt`` to write it to a file.
 The command exits with status 1 when it finds problems and status 0 otherwise.
 
+Reporting threshold
+===================
+
+Use ``--threshold`` to set how severe a problem must be to appear in the
+report. The default is ``0.05``. Lower it to ``0`` to see even minor
+problems, or raise it to ``1`` to see only structural incompatibilities
+such as mismatched contour counts. For example::
+
+    fonttools varLib.interpolatable --threshold 0.1 --pdf report.pdf Family-VF.ttf
+
+PDF and PostScript reports show severity on a scale from 0 to 1, with
+higher values indicating worse problems. A scored problem is reported only
+if its severity exceeds the threshold. Structural checks do not depend on
+this setting.
+
+The legacy ``--tolerance`` option works in the opposite direction. For
+example, ``--tolerance 0.9`` and ``--tolerance 90`` both mean
+``--threshold 0.1``. Tolerance accepts values from 0 to 1 or percentages
+from 10 to 100. Do not use both options together. The Python API and JSON
+reports still use ``tolerance``; severity is ``1 - tolerance``.
+
 Master comparisons
 ==================
 
