@@ -1,3 +1,4 @@
+from fontTools.designspaceLib import DesignSpaceDocument
 from fontTools.misc.loggingTools import CapturingLogHandler
 from fontTools.feaLib.builder import (
     Builder,
@@ -1562,6 +1563,69 @@ class BuilderTest(unittest.TestCase):
             r"Condition set 'duplicated' has the same name as a previous condition set",
         ):
             addOpenTypeFeaturesFromString(font, features)
+
+    def test_variable_scalar_design_location(self):
+        features = """
+            locationDef wght=500d @Middle;
+            feature kern { pos A V (-20 @Middle:-60); } kern;
+        """
+        tree = Parser(StringIO(features)).parse()
+        # Both designspaces produce the same fvar/avar; only their design
+        # coordinates differ. Reuse the AST to exercise late resolution.
+        for scale, user_weight in [(1, 500), (2, 300)]:
+            with self.subTest(scale=scale):
+                doc = DesignSpaceDocument()
+                doc.addAxisDescriptor(
+                    tag="wght",
+                    name="Weight",
+                    minimum=100,
+                    default=100,
+                    maximum=900,
+                    map=[(100, 0), (500, 500 * scale), (900, 2000 * scale)],
+                )
+                font = makeTTFont()
+                font["name"] = newTable("name")
+                addFvar(font, [("wght", 100, 100, 900, "Weight")], [])
+                font["avar"] = newTable("avar")
+                font["avar"].segments = {"wght": {0: 0, 0.5: 0.25, 1: 1}}
+                addOpenTypeFeatures(font, tree, designspace=doc)
+                expected = {tag: font[tag].compile(font) for tag in ("GDEF", "GPOS")}
+                addOpenTypeFeaturesFromString(
+                    font,
+                    f"feature kern {{ pos A V (-20 wght={user_weight}:-60); }} kern;",
+                )
+                for tag, data in expected.items():
+                    self.assertEqual(font[tag].compile(font), data)
+
+    def test_variable_scalar_location_units(self):
+        font = self.make_mock_vf()
+        font["avar"] = newTable("avar")
+        font["avar"].segments = {"wght": {0: 0, 0.5: 0.625, 1: 1}}
+        addOpenTypeFeaturesFromString(
+            font,
+            "locationDef wght=0n @Default;"
+            "locationDef wght=600u+ @Heavy;"
+            "feature kern {pos A (@Default:10 wght=0.5n-:25 @Heavy:35);} kern;",
+        )
+        regions = font["GDEF"].table.VarStore.VarRegionList.Region
+        self.assertEqual(
+            [r.VarRegionAxis[0].PeakCoord for r in regions],
+            [0.5 - 1 / 16384, 0.625 + 1 / 16384],
+        )
+
+    def test_variable_scalar_location_errors(self):
+        for axis, message in [
+            ("wght=500d", "Design units require a designspace"),
+            ("opsz=10", "Unknown axis opsz"),
+        ]:
+            with (
+                self.subTest(axis=axis),
+                self.assertRaisesRegex(FeatureLibError, message),
+            ):
+                addOpenTypeFeaturesFromString(
+                    self.make_mock_vf(),
+                    f"locationDef {axis} @A; feature kern {{ pos A (0 @A:20); }} kern;",
+                )
 
     def test_variable_scalar_avar(self):
         """Test that the `avar` table is consulted when normalizing user-space

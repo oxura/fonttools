@@ -1,6 +1,6 @@
 from fontTools.feaLib.error import FeatureLibError
 from fontTools.feaLib.lexer import Lexer, IncludingLexer, NonIncludingLexer
-from fontTools.feaLib.variableScalar import VariableScalar
+from fontTools.feaLib.variableScalar import AxisValue, Location, VariableScalar
 from fontTools.misc.encodingTools import getEncoding
 from fontTools.misc.textTools import tobytes, tostr
 import fontTools.feaLib.ast as ast
@@ -63,6 +63,7 @@ class Parser(object):
         self.doc_ = self.ast.FeatureFile()
         self.anchors_ = SymbolTable()
         self.glyphclasses_ = SymbolTable()
+        self.locations_ = SymbolTable()
         self.lookups_ = SymbolTable()
         self.valuerecords_ = SymbolTable()
         self.symbol_tables_ = {self.anchors_, self.valuerecords_}
@@ -95,6 +96,8 @@ class Parser(object):
                 statements.append(self.parse_anchordef_())
             elif self.is_cur_keyword_("languagesystem"):
                 statements.append(self.parse_languagesystem_())
+            elif self.is_cur_keyword_("locationDef"):
+                statements.append(self.parse_location_definition_())
             elif self.is_cur_keyword_("lookup"):
                 statements.append(self.parse_lookup_(vertical=False))
             elif self.is_cur_keyword_("markClass"):
@@ -118,7 +121,7 @@ class Parser(object):
                 continue
             else:
                 raise FeatureLibError(
-                    "Expected feature, languagesystem, lookup, markClass, "
+                    "Expected feature, languagesystem, locationDef, lookup, markClass, "
                     'table, or glyph class definition, got {} "{}"'.format(
                         self.cur_token_type_, self.cur_token_
                     ),
@@ -1857,6 +1860,57 @@ class Parser(object):
             location=location,
         )
 
+    def parse_location_definition_(self):
+        location = self.cur_token_location_
+        coordinates = self.parse_location_()
+        name = self.expect_class_name_()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", name):
+            raise FeatureLibError(
+                f"Invalid location name @{name}", self.cur_token_location_
+            )
+        if self.locations_.resolve(name) is not None:
+            raise FeatureLibError(
+                f"Duplicate location definition @{name}", self.cur_token_location_
+            )
+        self.expect_symbol_(";")
+        definition = self.ast.LocationDefinition(name, coordinates, location=location)
+        self.locations_.define(name, definition)
+        return definition
+
+    def parse_location_(self):
+        # Variable location specifier (section 2.e.iia).
+        coordinates = {}
+        while True:
+            tag = self.expect_tag_()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.+*:^~-]*", tag.rstrip()):
+                raise FeatureLibError(
+                    f"Invalid axis tag '{tag.rstrip()}'", self.cur_token_location_
+                )
+            if tag in coordinates:
+                raise FeatureLibError(
+                    f"Repeated axis {tag} in location", self.cur_token_location_
+                )
+            self.expect_symbol_("=")
+            value = self.expect_integer_or_float_()
+            if self.next_token_type_ is Lexer.NAME or self.next_token_ == "-":
+                self.advance_lexer_()
+                suffix = self.cur_token_
+                if not re.fullmatch(r"[udn]?[+-]?", suffix):
+                    raise FeatureLibError(
+                        f"Invalid axis value suffix '{suffix}'",
+                        self.cur_token_location_,
+                    )
+                if suffix.startswith("n") and not -1 <= value <= 1:
+                    raise FeatureLibError(
+                        "Normalized coordinate must be between -1 and 1",
+                        self.cur_token_location_,
+                    )
+                value = AxisValue(value, suffix)
+            coordinates[tag] = value
+            if self.next_token_ != ",":
+                return coordinates
+            self.expect_symbol_(",")
+
     def parse_valuerecord_definition_(self, vertical):
         # Parses a named value record definition. (See section `2.e.v <https://adobe-type-tools.github.io/afdko/OpenTypeFeatureFileSpecification.html#2.e.v>`_)
         assert self.is_cur_keyword_("valueRecordDef")
@@ -2291,52 +2345,31 @@ class Parser(object):
         raise FeatureLibError("Expected a number", self.cur_token_location_)
 
     def expect_variable_scalar_(self):
-        self.advance_lexer_()  # "("
         scalar = VariableScalar()
-        default_seen = False
-        while True:
-            if self.cur_token_type_ == Lexer.SYMBOL and self.cur_token_ == ")":
-                break
-            if self.cur_token_type_ == Lexer.NUMBER:
-                if default_seen:
+        while self.next_token_ != ")":
+            source = self.next_token_location_
+            if self.next_token_type_ is Lexer.NUMBER:
+                location = ()
+                if location in scalar.values:
                     raise FeatureLibError(
-                        "Duplicate value for the default location",
-                        self.cur_token_location_,
+                        "Duplicate value for the default location", source
                     )
-                default_seen = True
-                location, value = {}, self.cur_token_
-                self.advance_lexer_()
             else:
-                location, value = self.expect_master_()
-            scalar.add_value(location, value)
+                if self.next_token_type_ is Lexer.GLYPHCLASS:
+                    name = self.expect_class_name_()
+                    location = self.locations_.resolve(name)
+                    if location is None:
+                        raise FeatureLibError(f"Unknown location @{name}", source)
+                else:
+                    location = Location(self.parse_location_())
+                if location in scalar.values:
+                    raise FeatureLibError("Duplicate value for location", source)
+                self.expect_symbol_(":")
+            scalar.values[location] = self.expect_number_()
+        self.expect_symbol_(")")
+        if not scalar.values:
+            raise FeatureLibError("Expected a variable value", self.cur_token_location_)
         return scalar
-
-    def expect_master_(self):
-        location = {}
-        while True:
-            if self.cur_token_type_ is not Lexer.NAME:
-                raise FeatureLibError("Expected an axis name", self.cur_token_location_)
-            axis = self.cur_token_
-            self.advance_lexer_()
-            if not (self.cur_token_type_ is Lexer.SYMBOL and self.cur_token_ == "="):
-                raise FeatureLibError(
-                    "Expected an equals sign", self.cur_token_location_
-                )
-            value = self.expect_integer_or_float_()
-            location[axis] = value
-            if self.next_token_type_ is Lexer.NAME and self.next_token_[0] == ":":
-                # Lexer has just read the value as a glyph name. We'll correct it later
-                break
-            self.advance_lexer_()
-            if not (self.cur_token_type_ is Lexer.SYMBOL and self.cur_token_ == ","):
-                raise FeatureLibError(
-                    "Expected an comma or an equals sign", self.cur_token_location_
-                )
-            self.advance_lexer_()
-        self.advance_lexer_()
-        value = int(self.cur_token_[1:])
-        self.advance_lexer_()
-        return location, value
 
     def expect_any_number_(self):
         self.advance_lexer_()

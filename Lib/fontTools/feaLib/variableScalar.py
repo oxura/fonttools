@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fontTools.designspaceLib import DesignSpaceDocument
+from fontTools.feaLib.ast import LocationDefinition, _formatCoordinate
 from fontTools.ttLib.ttFont import TTFont
 from fontTools.varLib.models import (
     VariationModel,
@@ -18,11 +19,23 @@ import warnings
 if typing.TYPE_CHECKING:
     from typing import Self
 
-LocationTuple = tuple[tuple[str, float], ...]
+
+@dataclass(frozen=True)
+class AxisValue:
+    """A coordinate with an explicit unit or a one-step adjustment."""
+
+    value: float
+    suffix: str
+
+    def __str__(self):
+        return f"{_formatCoordinate(self.value)}{self.suffix}"
+
+
+LocationTuple = tuple[tuple[str, float | AxisValue], ...]
 """A hashable location."""
 
 
-def Location(location: Mapping[str, float]) -> LocationTuple:
+def Location(location: Mapping[str, float | AxisValue]) -> LocationTuple:
     """Create a hashable location from a dictionary-like location."""
     return tuple(sorted(location.items()))
 
@@ -30,9 +43,9 @@ def Location(location: Mapping[str, float]) -> LocationTuple:
 class VariableScalar:
     """A scalar with different values at different points in the designspace."""
 
-    values: dict[LocationTuple, int]
-    """The values across various user-locations. Must always include the default
-    location by time of building."""
+    values: dict[LocationTuple | LocationDefinition, int]
+    """Values at inline or named locations. Must include the default location
+    by the time of building."""
 
     def __init__(self, location_value=None):
         self.values = {
@@ -46,12 +59,12 @@ class VariableScalar:
     def __repr__(self):
         items = []
         for location, value in self.values.items():
-            if location:
+            if isinstance(location, LocationDefinition):
+                items.append(f"@{location.name}:{value}")
+            elif location:
                 loc = ",".join(
-                    [
-                        f"{ax}={int(coord) if float(coord).is_integer() else coord}"
-                        for ax, coord in location
-                    ]
+                    f"{ax.rstrip()}={_formatCoordinate(coord)}"
+                    for ax, coord in location
                 )
                 items.append("%s:%i" % (loc, value))
             else:
@@ -90,6 +103,14 @@ class VariableScalar:
         return builder.add_to_variation_store(self, store_builder)
 
 
+def _design_triples(doc, axis_triples):
+    return {
+        axis.tag: tuple(map(axis.map_forward, axis_triples[axis.tag]))
+        for axis in doc.axes
+        if axis.tag in axis_triples
+    }
+
+
 @dataclass
 class VariableScalarBuilder:
     """A helper class for building variable scalars, or otherwise interrogating
@@ -106,13 +127,24 @@ class VariableScalarBuilder:
     number of variable scalars. Instead of creating a model for each, cache
     them. Cache by user-location to avoid repeated mapping computations."""
 
+    design_triples: dict[str, tuple[float, float, float]] = field(default_factory=dict)
+    """Minimum, default, maximum in design units, unavailable from fvar/avar alone."""
+
     @classmethod
-    def from_ttf(cls, ttf: TTFont) -> Self:
+    def from_ttf(
+        cls, ttf: TTFont, designspace: DesignSpaceDocument | None = None
+    ) -> Self:
+        axis_triples = {
+            axis.axisTag: (axis.minValue, axis.defaultValue, axis.maxValue)
+            for axis in ttf["fvar"].axes
+        }
         return cls(
-            axis_triples={
-                axis.axisTag: (axis.minValue, axis.defaultValue, axis.maxValue)
-                for axis in ttf["fvar"].axes
-            },
+            axis_triples=axis_triples,
+            design_triples=(
+                _design_triples(designspace, axis_triples)
+                if designspace is not None
+                else {}
+            ),
             axis_mappings=(
                 {}
                 if (avar := ttf.get("avar")) is None
@@ -123,23 +155,17 @@ class VariableScalarBuilder:
 
     @classmethod
     def from_designspace(cls, doc: DesignSpaceDocument) -> Self:
+        axis_triples = {
+            axis.tag: (axis.minimum, axis.default, axis.maximum) for axis in doc.axes
+        }
+        design_triples = _design_triples(doc, axis_triples)
         return cls(
-            axis_triples={
-                axis.tag: (axis.minimum, axis.default, axis.maximum)
-                for axis in doc.axes
-            },
+            axis_triples=axis_triples,
+            design_triples=design_triples,
             axis_mappings={
                 axis.tag: {
-                    normalizeValue(
-                        user, (axis.minimum, axis.default, axis.maximum)
-                    ): normalizeValue(
-                        design,
-                        (
-                            axis.map_forward(axis.minimum),
-                            axis.map_forward(axis.default),
-                            axis.map_forward(axis.maximum),
-                        ),
-                        allow_decreasing=True,
+                    normalizeValue(user, axis_triples[axis.tag]): normalizeValue(
+                        design, design_triples[axis.tag], allow_decreasing=True
                     )
                     for user, design in axis.map
                 }
@@ -149,14 +175,25 @@ class VariableScalarBuilder:
             model_cache={},
         )
 
-    def _fully_specify_location(self, location: LocationTuple) -> LocationTuple:
-        """Validate and fully-specify a user-space location by filling in
-        missing axes with their user-space defaults."""
+    def _fully_specify_location(
+        self, location: LocationTuple | LocationDefinition
+    ) -> LocationTuple:
+        """Validate a location and fill in missing axes with user-space defaults."""
 
+        if isinstance(location, LocationDefinition):
+            location = location.coordinates.items()
         full = {}
         for axtag, value in location:
             if axtag not in self.axis_triples:
                 raise ValueError("Unknown axis %s in %s" % (axtag, location))
+            if (
+                isinstance(value, AxisValue)
+                and value.suffix.startswith("d")
+                and axtag not in self.design_triples
+            ):
+                raise ValueError(
+                    f"Design units require a designspace with axis {axtag}"
+                )
             full[axtag] = value
 
         for axtag, (_, axis_default, _) in self.axis_triples.items():
@@ -165,28 +202,39 @@ class VariableScalarBuilder:
 
         return Location(full)
 
-    def _normalize_location(self, location: LocationTuple) -> dict[str, float]:
-        """Normalize a user-space location, applying avar mappings if present.
-
-        TODO: This only handles avar1 (per-axis piecewise linear mappings),
-        not avar2 (multi-dimensional mappings).
-        """
-
-        result = {}
-        for axtag, value in location:
-            axis_min, axis_default, axis_max = self.axis_triples[axtag]
-            normalized = normalizeValue(value, (axis_min, axis_default, axis_max))
-            mapping = self.axis_mappings.get(axtag)
+    def _normalize_axis(self, tag, coordinate):
+        suffix = ""
+        if isinstance(coordinate, AxisValue):
+            suffix = coordinate.suffix
+            coordinate = coordinate.value
+        if suffix.startswith("n"):
+            normalized = coordinate
+        elif suffix.startswith("d"):
+            normalized = normalizeValue(
+                coordinate, self.design_triples[tag], allow_decreasing=True
+            )
+        else:
+            normalized = normalizeValue(coordinate, self.axis_triples[tag])
+            # Only user coordinates need avar (per-axis mappings only).
+            mapping = self.axis_mappings.get(tag)
             if mapping is not None:
                 normalized = piecewiseLinearMap(normalized, mapping)
-            result[axtag] = normalized
 
-        return result
+        if suffix.endswith("+"):
+            normalized += 1 / 16384
+        elif suffix.endswith("-"):
+            normalized -= 1 / 16384
+        if not -1 <= normalized <= 1:
+            raise ValueError(f"Adjusted coordinate outside normalized range for {tag}")
+        return normalized
+
+    def _normalize_location(self, location: LocationTuple) -> dict[str, float]:
+        return {tag: self._normalize_axis(tag, value) for tag, value in location}
 
     def _full_locations_and_values(
         self, scalar: VariableScalar
     ) -> list[tuple[LocationTuple, int]]:
-        """Return a list of (fully-specified user-space location, value) pairs,
+        """Return a list of (fully-specified location, value) pairs,
         preserving order and length of scalar.values."""
 
         return [
@@ -197,11 +245,15 @@ class VariableScalarBuilder:
     def default_value(self, scalar: VariableScalar) -> int:
         """Get the default value of a variable scalar."""
 
-        default_loc = Location(
-            {tag: default for tag, (_, default, _) in self.axis_triples.items()}
-        )
         for location, value in self._full_locations_and_values(scalar):
-            if location == default_loc:
+            if all(
+                (
+                    self._normalize_axis(tag, coord) == 0
+                    if isinstance(coord, AxisValue)
+                    else coord == self.axis_triples[tag][1]
+                )
+                for tag, coord in location
+            ):
                 return value
 
         raise ValueError("Default value could not be found")

@@ -34,11 +34,13 @@ class Lexer(object):
     CHAR_LETTER_ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
     CHAR_NAME_START_ = CHAR_LETTER_ + "_+*:.^~!\\"
     CHAR_NAME_CONTINUATION_ = CHAR_LETTER_ + CHAR_DIGIT_ + "_.+*:^~!/-"
+    CHAR_LOCATION_ = CHAR_NAME_CONTINUATION_.replace(":", "")
 
     RE_GLYPHCLASS = re.compile(r"^[A-Za-z_0-9.\-]+$")
 
     MODE_NORMAL_ = "NORMAL"
     MODE_FILENAME_ = "FILENAME"
+    MODE_VARIABLE_ = "VARIABLE"
 
     def __init__(self, text, filename):
         self.filename_ = filename
@@ -105,9 +107,18 @@ class Lexer(object):
             self.pos_ += 1
             self.scan_over_(Lexer.CHAR_DIGIT_)
             return (Lexer.CID, int(text[start + 1 : self.pos_], 10), location)
+        # In a variable scalar, ':' separates a location from its metric.
+        # Elsewhere it can be part of a glyph name.
+        if self.mode_ is Lexer.MODE_VARIABLE_:
+            if cur_char == ":":
+                self.pos_ += 1
+                return (Lexer.SYMBOL, cur_char, location)
+            name_chars = Lexer.CHAR_LOCATION_
+        else:
+            name_chars = Lexer.CHAR_NAME_CONTINUATION_
         if cur_char == "@":
             self.pos_ += 1
-            self.scan_over_(Lexer.CHAR_NAME_CONTINUATION_)
+            self.scan_over_(name_chars)
             glyphclass = text[start + 1 : self.pos_]
             if len(glyphclass) < 1:
                 raise FeatureLibError("Expected glyph class name", location)
@@ -120,7 +131,7 @@ class Lexer(object):
             return (Lexer.GLYPHCLASS, glyphclass, location)
         if cur_char in Lexer.CHAR_NAME_START_:
             self.pos_ += 1
-            self.scan_over_(Lexer.CHAR_NAME_CONTINUATION_)
+            self.scan_over_(name_chars)
             token = text[start : self.pos_]
             if token == "include":
                 self.mode_ = Lexer.MODE_FILENAME_
@@ -148,6 +159,10 @@ class Lexer(object):
             self.scan_over_(Lexer.CHAR_DIGIT_)
             return (Lexer.FLOAT, float(text[start : self.pos_]), location)
         if cur_char in Lexer.CHAR_SYMBOL_:
+            if cur_char == "(":
+                self.mode_ = Lexer.MODE_VARIABLE_
+            elif cur_char == ")":
+                self.mode_ = Lexer.MODE_NORMAL_
             self.pos_ += 1
             return (Lexer.SYMBOL, cur_char, location)
         if cur_char == '"':

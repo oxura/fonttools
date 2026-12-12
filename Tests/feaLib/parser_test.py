@@ -2350,6 +2350,70 @@ class ParserTest(unittest.TestCase):
             'Ambiguous "ignore sub", there should be least one marked glyph'
         )
 
+    def test_location_definitions(self):
+        source = """\
+locationDef wght=0d, opsz=8d @CEL;
+locationDef wght=394d, opsz=8d @CR;
+locationDef wght=1000d, opsz=8d @CBl;
+locationDef wght=0d, opsz=20d @TEL;
+locationDef wght=1000d, opsz=20d @TBl;
+locationDef wght=0d, opsz=60d @DEL;
+locationDef wght=394d, opsz=60d @DR;
+locationDef wght=1000d, opsz=60d @DBl;"""
+        doc = self.parse(source)
+        self.assertEqual(doc.asFea(), source)
+        self.assertEqual(
+            [s.name for s in doc.statements],
+            ["CEL", "CR", "CBl", "TEL", "TBl", "DEL", "DR", "DBl"],
+        )
+        regular = doc.statements[1]
+        self.assertIsInstance(regular, ast.LocationDefinition)
+        self.assertEqual(regular.location.line, 2)
+        self.assertEqual(regular.coordinates["wght"].value, 394)
+        self.assertEqual(regular.coordinates["wght"].suffix, "d")
+
+    def test_variable_scalar_named_locations(self):
+        doc = self.parse(
+            "@_Heavy.1 = [A B];"
+            "locationDef wght=900u, slnt=-0.00006103515625n @_Heavy.1;"
+            "feature kern {"
+            "    pos @_Heavy.1 V (-40 @_Heavy.1:-80 wght=500:-50);"
+            "    pos cursive a <anchor 0 (100 @_Heavy.1 : 120)> <anchor NULL>;"
+            "} kern;"
+        )
+        text = doc.asFea()
+        self.assertIn("(-40 @_Heavy.1:-80 wght=500:-50)", text)
+        self.assertIn("<anchor 0 (100 @_Heavy.1:120)>", text)
+        self.assertEqual(self.parse(text).asFea(), text)
+
+    def test_invalid_location_definitions(self):
+        for source, message in [
+            ("locationDef @A;", "Expected a tag"),
+            ("locationDef .bad=1 @A;", "Invalid axis tag"),
+            ("locationDef wght=1u normal;", "Expected @NAME"),
+            ("locationDef wght= @A;", "Expected an integer"),
+            ("locationDef wght=100, @A;", "Expected a tag"),
+            ("locationDef wght=1, wght=2 @A;", "Repeated axis wght"),
+            ("locationDef wght=1x @A;", "Invalid axis value suffix"),
+            ("locationDef wght=1.1n @A;", "Normalized coordinate"),
+            ("locationDef wght=1 @1A;", "Invalid location name"),
+            ("locationDef wght=1 @AB-C;", "Invalid location name"),
+            ("locationDef wght=1 @A", "Expected ';'"),
+            ("locationDef wght=1 @A; locationDef wght=2 @A;", "Duplicate location"),
+            ("feature kern { locationDef wght=1 @A; } kern;", "got NAME locationDef"),
+            ("@A = [A]; valueRecordDef (0 @A:1) v;", "Unknown location @A"),
+            (
+                "locationDef wght=1 @A; valueRecordDef (0 @A:-1 @A:-2) v;",
+                "Duplicate value",
+            ),
+            (
+                "locationDef wght=1 @A; valueRecordDef (0 @A:bad) v;",
+                "Expected a number",
+            ),
+        ]:
+            with self.subTest(source=source):
+                self.assertRaisesRegex(FeatureLibError, message, self.parse, source)
+
     def test_variable_scalar_default(self):
         doc = self.parse(
             "feature test {valueRecordDef <0 (100 wght=200:-100 wght=900:-150 wdth=150,wght=900:-120) 0 0> foo;} test;"

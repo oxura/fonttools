@@ -50,7 +50,9 @@ import os
 log = logging.getLogger(__name__)
 
 
-def addOpenTypeFeatures(font, featurefile, tables=None, debug=False):
+def addOpenTypeFeatures(
+    font, featurefile, tables=None, debug=False, *, designspace=None
+):
     """Add features from a file to a font. Note that this replaces any features
     currently present.
 
@@ -62,14 +64,16 @@ def addOpenTypeFeatures(font, featurefile, tables=None, debug=False):
             list.
         debug: Whether to add source debugging information to the font in the
             ``Debg`` table
+        designspace: Optional ``DesignSpaceDocument`` for axis values in design
+            units (``d``) in variable scalars.
 
     """
-    builder = Builder(font, featurefile)
+    builder = Builder(font, featurefile, designspace=designspace)
     builder.build(tables=tables, debug=debug)
 
 
 def addOpenTypeFeaturesFromString(
-    font, features, filename=None, tables=None, debug=False
+    font, features, filename=None, tables=None, debug=False, *, designspace=None
 ):
     """Add features from a string to a font. Note that this replaces any
     features currently present.
@@ -84,13 +88,17 @@ def addOpenTypeFeaturesFromString(
             list.
         debug: Whether to add source debugging information to the font in the
             ``Debg`` table
+        designspace: Optional ``DesignSpaceDocument`` for axis values in design
+            units (``d``) in variable scalars.
 
     """
 
     featurefile = StringIO(tostr(features))
     if filename:
         featurefile.name = filename
-    addOpenTypeFeatures(font, featurefile, tables=tables, debug=debug)
+    addOpenTypeFeatures(
+        font, featurefile, tables=tables, debug=debug, designspace=designspace
+    )
 
 
 class Builder(object):
@@ -110,7 +118,7 @@ class Builder(object):
         ]
     )
 
-    def __init__(self, font, featurefile):
+    def __init__(self, font, featurefile, *, designspace=None):
         self.font = font
         # 'featurefile' can be either a path or file object (in which case we
         # parse it into an AST), or a pre-parsed AST instance
@@ -125,7 +133,7 @@ class Builder(object):
             self.varstorebuilder = OnlineVarStoreBuilder(
                 [ax.axisTag for ax in self.axes]
             )
-            self.scalar_builder = VariableScalarBuilder.from_ttf(font)
+            self.scalar_builder = VariableScalarBuilder.from_ttf(font, designspace)
         self.default_language_systems_ = set()
         self.script_ = None
         self.language_ = None
@@ -1858,13 +1866,14 @@ class Builder(object):
                 "Can't define a variable scalar in a non-variable font", location
             )
 
-        if not varscalar.does_vary:
-            return self.scalar_builder.default_value(varscalar), None
-
         try:
+            if not varscalar.does_vary:
+                return self.scalar_builder.default_value(varscalar), None
             default, index = self.scalar_builder.add_to_variation_store(
                 varscalar, self.varstorebuilder
             )
+        except ValueError as e:
+            raise FeatureLibError(str(e), location) from e
         except VarLibError as e:
             raise FeatureLibError(
                 "Failed to compute deltas for variable scalar", location

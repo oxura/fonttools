@@ -1,3 +1,4 @@
+from fontTools.designspaceLib import DesignSpaceDocument
 from fontTools.ttLib import TTFont
 from fontTools.feaLib.builder import addOpenTypeFeatures, Builder
 from fontTools.feaLib.error import FeatureLibError
@@ -27,6 +28,11 @@ def main(args=None):
         dest="output_font",
         metavar="OUTPUT_FONT",
         help="Path to the output font.",
+    )
+    parser.add_argument(
+        "--designspace",
+        type=DesignSpaceDocument.fromfile,
+        help="Designspace file for locations specified in design units (d).",
     )
     parser.add_argument(
         "-t",
@@ -63,7 +69,11 @@ def main(args=None):
     font = TTFont(options.input_font)
     try:
         addOpenTypeFeatures(
-            font, options.input_fea, tables=options.tables, debug=options.debug
+            font,
+            options.input_fea,
+            tables=options.tables,
+            debug=options.debug,
+            designspace=options.designspace,
         )
     except FeatureLibError as e:
         if options.traceback:

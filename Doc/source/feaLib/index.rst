@@ -41,6 +41,30 @@ using the classes in the :mod:`fontTools.feaLib.ast` module.
 
 
 
+Named variable locations
+------------------------
+
+Use ``locationDef`` outside feature and lookup blocks to name a location
+before using it in a variable scalar. For example::
+
+    locationDef wght=900u @Black;
+    feature kern {
+        pos A V (-20 @Black:-60);
+    } kern;
+
+The bare adjustment applies at the default location. Axis coordinates use
+user units by default (``u``), normalized units (``n``), or design units
+(``d``). A trailing ``+`` or ``-`` shifts the normalized coordinate by one
+F2Dot14 step.
+
+Parsing and writing these locations does not require a font. To compile
+design units, pass the font's :class:`~fontTools.designspaceLib.DesignSpaceDocument`
+as ``designspace=`` to :func:`~fontTools.feaLib.builder.addOpenTypeFeatures`
+or :func:`~fontTools.feaLib.builder.addOpenTypeFeaturesFromString`, or use
+``fonttools feaLib --designspace PATH``. The font's ``fvar`` and ``avar``
+tables alone cannot recover the design units.
+
+
 fontTools.feaLib.builder
 ------------------------
 

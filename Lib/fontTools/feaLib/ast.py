@@ -4,6 +4,7 @@ from fontTools.feaLib.location import FeatureLibLocation
 from fontTools.misc.encodingTools import getEncoding
 from fontTools.misc.textTools import byteord, tobytes
 from collections import OrderedDict
+from decimal import Decimal
 import itertools
 import warnings
 
@@ -53,6 +54,7 @@ __all__ = [
     "LigatureCaretByIndexStatement",
     "LigatureCaretByPosStatement",
     "LigatureSubstStatement",
+    "LocationDefinition",
     "LookupFlagStatement",
     "LookupReferenceStatement",
     "MarkBasePosStatement",
@@ -111,6 +113,7 @@ fea_keywords = set(
         "include_dflt",
         "language",
         "languagesystem",
+        "locationdef",
         "lookup",
         "lookupflag",
         "mark",
@@ -1684,6 +1687,35 @@ class ValueRecord(Expression):
         )
 
     __nonzero__ = __bool__
+
+
+def _formatCoordinate(value):
+    if isinstance(value, float):
+        # Feature files have decimal literals, but no exponent notation.
+        if value.is_integer():
+            return str(int(value))
+        return format(Decimal(str(value)), "f")
+    return str(value)
+
+
+class LocationDefinition(Statement):
+    """A named variable location, e.g. ``locationDef wght=900d @Black;``.
+
+    ``coordinates`` maps axis tags to numbers or unit-qualified
+    :class:`fontTools.feaLib.variableScalar.AxisValue` objects.
+    """
+
+    def __init__(self, name, coordinates, location=None):
+        Statement.__init__(self, location)
+        self.name = name
+        self.coordinates = coordinates
+
+    def asFea(self, indent=""):
+        axes = ", ".join(
+            f"{tag.rstrip()}={_formatCoordinate(value)}"
+            for tag, value in self.coordinates.items()
+        )
+        return f"locationDef {axes} @{self.name};"
 
 
 class ValueRecordDefinition(Statement):
