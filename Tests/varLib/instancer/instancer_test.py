@@ -31,6 +31,9 @@ import pytest
 # see Tests/varLib/instancer/conftest.py for "varfont" fixture definition
 
 TESTDATA = os.path.join(os.path.dirname(__file__), "data")
+TEST_TTF = os.path.join(
+    os.path.dirname(__file__), "..", "..", "ttLib", "data", "TestTTF-Regular.ttx"
+)
 TTLIB_TABLES_DATA = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "..", "ttLib", "tables", "data")
 )
@@ -2919,6 +2922,27 @@ class InstantiateAvar2Test(object):
         assert "avar" not in static
 
 
+def _makeItalicVF(default=0, slope=(1000, 207), *, slnt=False):
+    # Build actual hcrs/hcrn variations from the two masters' caret slopes.
+    base = ttLib.TTFont()
+    base.importXML(TEST_TTF)
+    if default == 1:
+        base["hhea"].caretSlopeRise, base["hhea"].caretSlopeRun = 1000, 207
+        base["post"].italicAngle = -12
+    other = deepcopy(base)
+    other["hhea"].caretSlopeRise, other["hhea"].caretSlopeRun = slope
+
+    axes = [("ital", (0, default, 1)), ("wght", (100, 400, 900))]
+    if slnt:
+        axes.append(("slnt", (-15, 0, 0)))
+    ds = designspaceLib.DesignSpaceDocument()
+    for axis in _makeDSAxesDict(axes).values():
+        ds.addAxis(axis)
+    ds.addSourceDescriptor(font=base, location={"ital": default})
+    ds.addSourceDescriptor(font=other, location={"ital": 1 - default})
+    return varLib.build(ds)[0]
+
+
 class InstantiateVariableFontTest(object):
     @pytest.mark.parametrize(
         "wght, wdth",
@@ -2958,6 +2982,70 @@ class InstantiateVariableFontTest(object):
                 font, limits if reuse_limits else limits.copy(), static=True
             )
             assert "fvar" not in instance
+
+    @pytest.mark.parametrize(
+        "default, slope, expected",
+        [
+            (0, (1000, 207), -12),
+            (0, (1000, -207), 12),
+            (1, (1, 0), 0),
+            (1, (0, 0), -12),
+            (1, (0, 1), -12),
+            (1, (-1000, 207), -12),
+            (1, (1, 1000), -12),
+        ],
+    )
+    def test_pin_ital(self, default, slope, expected):
+        font = _makeItalicVF(default, slope)
+        instance = instancer.instantiateVariableFont(
+            font, {"ital": 1 - default}, updateItalicAngle=True, static=True
+        )
+        hhea = instance["hhea"]
+        assert (hhea.caretSlopeRise, hhea.caretSlopeRun) == slope
+        assert instance["post"].italicAngle == expected
+
+    def test_interpolated_italic_angle(self):
+        from fontTools.ttLib.beyond64k import upper_tables
+
+        font = _makeItalicVF(slope=(100, 30))
+        upper_tables(font)
+        instance = instancer.instantiateVariableFont(
+            font, {"ital": 0.5}, updateItalicAngle=True
+        )
+        # Use the rounded MVAR metrics, not half the italic master's angle.
+        hhea = instance["HHEA"]
+        assert (hhea.caretSlopeRise, hhea.caretSlopeRun) == (51, 15)
+        assert instance["post"].italicAngle == -16
+
+    def test_preserve_italic_angle(self):
+        font = _makeItalicVF()
+        unchanged = instancer.instantiateVariableFont(font, {"ital": 1})
+        assert unchanged["post"].italicAngle == 0
+
+        restricted = instancer.instantiateVariableFont(
+            font, {"ital": (0, 0.5, 1)}, updateItalicAngle=True
+        )
+        assert restricted["post"].italicAngle == 0
+
+        font["post"].italicAngle = -7.5
+        instance = instancer.instantiateVariableFont(
+            font, {"ital": 1}, updateItalicAngle=True
+        )
+        assert instance["post"].italicAngle == -7.5
+
+    @pytest.mark.parametrize(
+        "limits, expected",
+        [
+            ({"ital": 1}, 0),
+            ({"ital": 1, "slnt": -7.5}, -7.5),
+            ({"ital": 1, "slnt": (-15, -5, 0)}, -5),
+        ],
+    )
+    def test_slnt_takes_precedence_over_ital(self, limits, expected):
+        instance = instancer.instantiateVariableFont(
+            _makeItalicVF(slnt=True), limits, updateItalicAngle=True
+        )
+        assert instance["post"].italicAngle == expected
 
     def test_move_weight_width_axis_default(self, varfont2):
         # https://github.com/fonttools/fonttools/issues/2885
@@ -4724,18 +4812,19 @@ def test_main(varfont, tmpdir):
     assert instancer.main(args) is None
 
 
+def test_main_update_italic_angle(tmp_path):
+    source = tmp_path / "source.ttf"
+    output = tmp_path / "italic.ttf"
+    _makeItalicVF().save(source)
+    instancer.main([str(source), "ital=1", "--update-italic-angle", "-o", str(output)])
+    with ttLib.TTFont(output) as font:
+        assert [axis.axisTag for axis in font["fvar"].axes] == ["wght"]
+        assert font["post"].italicAngle == -12
+
+
 def test_main_missing_fvar(tmpdir):
     font = ttLib.TTFont()
-    font.importXML(
-        os.path.join(
-            os.path.dirname(__file__),
-            "..",
-            "..",
-            "ttLib",
-            "data",
-            "TestTTF-Regular.ttx",
-        )
-    )
+    font.importXML(TEST_TTF)
     fontfile = str(tmpdir / "static.ttf")
     font.save(fontfile)
 

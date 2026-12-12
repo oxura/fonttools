@@ -1198,6 +1198,16 @@ def verticalMetricsKeptInSync(varfont):
                 setattr(varfont[hheaTag], attr, value)
 
 
+def _caretSlopeAngle(varfont):
+    hhea = varfont[getMVARTableTag(varfont, "hhea")]
+    rise, run = hhea.caretSlopeRise, hhea.caretSlopeRun
+    if rise <= 0:
+        return None
+    # post measures counter-clockwise from vertical, not from the baseline.
+    angle = -round(math.degrees(math.atan2(run, rise)))
+    return angle if abs(angle) < 90 else None
+
+
 def instantiateMVAR(varfont, axisLimits):
     log.info("Instantiating MVAR table")
 
@@ -2736,7 +2746,9 @@ def normalize(value, triple, avarMapping=None):
     return floatToFixedToFloat(value, 14)
 
 
-def _instantiateVariationTables(varfont, limits, optimize, downgradeCFF2):
+def _instantiateVariationTables(
+    varfont, limits, optimize, downgradeCFF2, updateItalicAngle
+):
     """Instantiate all variation-carrying tables at the given limits.
 
     Returns the new value of the downgradeCFF2 flag (instantiateCFF2 reports
@@ -2755,7 +2767,23 @@ def _instantiateVariationTables(varfont, limits, optimize, downgradeCFF2):
         instantiateCvar(varfont, limits)
 
     if "MVAR" in varfont:
+        # 'ital' isn't an angle. Only keep the two metrics in sync if they
+        # agreed in the source and no 'slnt' axis defines the angle instead.
+        syncItalicAngle = (
+            updateItalicAngle
+            and "ital" in limits
+            and limits["ital"].minimum == limits["ital"].maximum
+            and limits["ital"].default != 0
+            and "post" in varfont
+            and not any(a.axisTag == "slnt" for a in varfont["fvar"].axes)
+            and varfont["post"].italicAngle == _caretSlopeAngle(varfont)
+        )
         instantiateMVAR(varfont, limits)
+        if syncItalicAngle:
+            angle = _caretSlopeAngle(varfont)
+            if angle is not None and angle != varfont["post"].italicAngle:
+                log.info("Setting post.italicAngle = %s", angle)
+                varfont["post"].italicAngle = angle
 
     if "HVAR" in varfont:
         instantiateHVAR(varfont, limits)
@@ -2792,6 +2820,7 @@ def instantiateVariableFont(
     *,
     downgradeCFF2=False,
     static=False,
+    updateItalicAngle=False,
 ):
     """Instantiate variable font, either fully or partially.
 
@@ -2837,6 +2866,10 @@ def instantiateVariableFont(
             overlaps but CFF2 does.
         static (bool): if True, generate a full instance (static font) instead of a partial
             instance (variable font).
+        updateItalicAngle (bool): if True, when pinning 'ital' away from its default,
+            keep post.italicAngle in sync with the horizontal caret slope after MVAR
+            instancing, rounded to the nearest degree. Only applies if the original
+            angle matched the rounded slope and the font has no 'slnt' axis.
     """
     # 'overlap' used to be bool and is now enum; for backward compat keep accepting bool
     overlap = OverlapMode(int(overlap))
@@ -2924,7 +2957,7 @@ def instantiateVariableFont(
             downgradeCFF2 = False
     else:
         downgradeCFF2 = _instantiateVariationTables(
-            varfont, normalizedLimits, optimize, downgradeCFF2
+            varfont, normalizedLimits, optimize, downgradeCFF2, updateItalicAngle
         )
 
     # For avar2 partial instancing, compute old intermediate values BEFORE
@@ -2983,7 +3016,7 @@ def instantiateVariableFont(
         )
 
         downgradeCFF2 = _instantiateVariationTables(
-            varfont, scLimits, optimize, downgradeCFF2
+            varfont, scLimits, optimize, downgradeCFF2, updateItalicAngle
         )
 
     with names.pruningUnusedNames(varfont):
@@ -3185,6 +3218,12 @@ def parseArgs(args):
         "a STAT table with Axis Value Tables",
     )
     parser.add_argument(
+        "--update-italic-angle",
+        action="store_true",
+        help="When pinning 'ital' in a font without a 'slnt' axis, keep "
+        "post.italicAngle in sync with the horizontal caret slope.",
+    )
+    parser.add_argument(
         "--downgrade-cff2",
         action="store_true",
         help="If all axes are pinned, downgrade CFF2 to CFF table format",
@@ -3265,6 +3304,7 @@ def main(args=None):
         updateFontNames=options.update_name_table,
         downgradeCFF2=options.downgrade_cff2,
         static=options.static,
+        updateItalicAngle=options.update_italic_angle,
     )
 
     suffix = "-instance" if isFullInstance else "-partial"
